@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Wattle Suite: four petals and a golden pen nib">
+<defs>
+<linearGradient id="bg" x2=".8" y2="1"><stop stop-color="#272454"/><stop offset="1" stop-color="#100f2c"/></linearGradient>
+<linearGradient id="a" x2=".75" y2=".9"><stop stop-color="#bdfbdf"/><stop offset="1" stop-color="#2cceb4"/></linearGradient>
+<linearGradient id="b" x2=".9" y2=".8"><stop stop-color="#ccb4ff"/><stop offset="1" stop-color="#8864f6"/></linearGradient>
+<linearGradient id="c" x2=".7" y2="1"><stop stop-color="#ffb8ae"/><stop offset="1" stop-color="#ff608b"/></linearGradient>
+<linearGradient id="d" x2=".85" y2="1"><stop stop-color="#fff28b"/><stop offset="1" stop-color="#ffae32"/></linearGradient>
+</defs>
+<rect width="512" height="512" rx="120" fill="url(#bg)"/>
+<path d="M232 229C114 227 65 186 87 84C196 64 235 126 232 229" fill="url(#a)"/>
+<path d="M280 229C398 227 447 186 425 84C316 64 277 126 280 229" fill="url(#b)"/>
+<path d="M185 267C117 254 54 300 79 406C129 414 174 394 195 357L160 331Z" fill="url(#c)"/>
+<path d="M327 267C395 254 458 300 433 406C383 414 338 394 317 357L352 331Z" fill="#639bff"/>
+<path fill="url(#d)" d="M256 223L331 329Q284 370 265 441V334A22 22 0 1 0 247 334V441Q228 370 181 329Z"/>
+<circle cx="256" cy="78" r="18" fill="#ffd86b"/>
+</svg>
