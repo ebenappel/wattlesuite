@@ -32,8 +32,11 @@ REPOS_ROOT = ROOT.parent
 IRIS_FW = REPOS_ROOT / "iris" / "fileworks"
 FW_INDEX = IRIS_FW / "index.html"
 FW_LOGIC = IRIS_FW / "FileWorks-logic.txt"
-FW_V4_CSS = IRIS_FW / "v4" / "fileworks-v4.css"
-FW_V4_JS = IRIS_FW / "v4" / "fileworks-v4.js"
+_LOCAL_V4 = ROOT / "fileworks" / "v4"
+_V4_DIR = _LOCAL_V4 if (_LOCAL_V4 / "wattle-templates.js").exists() else (IRIS_FW / "v4")
+FW_V4_CSS = _V4_DIR / "fileworks-v4.css"
+FW_WT_JS = _V4_DIR / "wattle-templates.js"
+FW_V4_JS = _V4_DIR / "fileworks-v4.js"
 FW_PLATFORM = IRIS_FW / "platform"
 DIST_DIR = ROOT / "dist"
 VERSION = "4.0.0"
@@ -93,16 +96,17 @@ def update_csp_hashes(html: str) -> str:
 
 
 def build_html() -> Path:
-    print(f"[build] Splicing FileWorks {VERSION} CSS & JS into {FW_INDEX} ...")
+    print(f"[build] Splicing FileWorks {VERSION} CSS, WATTLE_TEMPLATES v3.0.0 & JS into {FW_INDEX} ...")
     html = FW_INDEX.read_text(encoding="utf-8")
     css = FW_V4_CSS.read_text(encoding="utf-8").strip()
+    wt_js = FW_WT_JS.read_text(encoding="utf-8").strip()
     js = FW_V4_JS.read_text(encoding="utf-8").strip()
-    if "</script" in js.lower():
-        raise RuntimeError("fileworks-v4.js must never contain a literal </script> tag.")
+    if "</script" in wt_js.lower() or "</script" in js.lower():
+        raise RuntimeError("Bundled JS must never contain a literal </script> tag.")
 
-    # Remove any previously spliced v4 block for idempotency
+    # Remove any previously spliced v4 / WATTLE_TEMPLATES block for idempotency
     html = re.sub(
-        r'\n?<style id="fw4-css">.*?</style><script id="fw4-js">.*?</script>',
+        r'\n?<style id="fw4-css">.*?</style>(?:<script id="wattle-templates-js">.*?</script>)?<script id="fw4-js">.*?</script>',
         "",
         html,
         flags=re.DOTALL,
@@ -113,7 +117,11 @@ def build_html() -> Path:
     if idx < 0:
         raise RuntimeError(f"Could not find splice anchor {anchor!r} in {FW_INDEX}")
 
-    v4_block = f'\n<style id="fw4-css">\n{css}\n</style><script id="fw4-js">\n{js}\n</script>'
+    v4_block = (
+        f'\n<style id="fw4-css">\n{css}\n</style>'
+        f'<script id="wattle-templates-js">\n{wt_js}\n</script>'
+        f'<script id="fw4-js">\n{js}\n</script>'
+    )
     html = html[:idx] + v4_block + html[idx:]
     html = update_csp_hashes(html)
 
@@ -644,31 +652,87 @@ def run_smoke_tests() -> int:
             check("Create tab hides floating blue + FAB", t17)
             # 18
             def t18():
-                cats = ["All", "Letters", "Medical/NDIS", "Resumes", "Forms", "Flyers", "Checklists"]
+                cats = [
+                    "All",
+                    "Letters & Correspondence",
+                    "Medical & NDIS",
+                    "Resumes & Careers",
+                    "Forms & Agreements",
+                    "Flyers & Notices",
+                    "Checklists & Planners",
+                    "Finance & Invoices",
+                    "Business & Reports",
+                    "Education & Guides",
+                    "AI Spaces & Iris Prompts",
+                ]
+                chips = page.locator("#fw4CreateChips .fw4-chip")
+                assert chips.count() == 11, f"Expected 11 category chips (All + 10), got {chips.count()}"
                 for c in cats:
                     sel = f'#fw4CreateChips [data-create-cat="{c}"]'
+                    page.locator(sel).scroll_into_view_if_needed()
                     assert page.locator(sel).is_visible(), f"Missing Create chip {c}"
                     box_ok(sel)
-            check("Create tab shows all 7 category filter chips (>= 44px)", t18)
+                page.locator('#fw4CreateChips [data-create-cat="All"]').scroll_into_view_if_needed()
+            check("Create tab shows All + 10 WATTLE_TEMPLATES v3.0.0 category chips (>= 44px)", t18)
             # 19
             def t19():
+                box_ok("#fw4CreateSearch")
+                box_ok("#fw4MyDetailsBtn")
                 cols = page.evaluate("getComputedStyle(document.getElementById('fw4TemplateGrid')).gridTemplateColumns.split(' ').length")
                 assert cols == 2, f"Expected 2-column Template Gallery on mobile, got {cols}"
-                assert page.locator("#fw4TemplateGrid .fw4-tpl-card").count() >= 12
-            check("Create tab renders 2-column visual Template Gallery", t19)
+                assert page.locator("#fw4TemplateGrid .fw4-tpl-card").count() == 200
+                meta_ok = page.evaluate(
+                    "window.WATTLE_TEMPLATES?.version==='3.0.0' && "
+                    "window.WATTLE_TEMPLATES.categories.length===10 && "
+                    "window.WATTLE_TEMPLATES.items.length===200 && "
+                    "window.WATTLE_TEMPLATES.forApp('fileworks').length===200"
+                )
+                assert meta_ok, "WATTLE_TEMPLATES v3.0.0 registry API mismatch"
+            check("WATTLE_TEMPLATES v3.0.0 bundles 200 templates across 10 categories offline", t19)
             # 20
             def t20():
-                tap('#fw4CreateChips [data-create-cat="Medical/NDIS"]')
+                # Instant search across title, category, subtitle, tags & prompt
+                page.locator("#fw4CreateSearch").fill("sausage sizzle")
+                assert page.locator("#fw4TemplateGrid .fw4-tpl-card").count() == 1
+                tap("#fw4CreateSearchClear")
+                assert page.locator("#fw4TemplateGrid .fw4-tpl-card").count() == 200
+                # Filter by AI Spaces & Iris Prompts and verify tapping loads prompt into Spaces box
+                page.locator('#fw4CreateChips [data-create-cat="AI Spaces & Iris Prompts"]').scroll_into_view_if_needed()
+                tap('#fw4CreateChips [data-create-cat="AI Spaces & Iris Prompts"]')
+                assert page.locator("#fw4TemplateGrid .fw4-tpl-card").count() == 20
+                # Save My Details profile (wattle_profile) first so token replacement is tested on both AI & A4 templates
+                tap("#fw4MyDetailsBtn")
+                page.wait_for_selector("#fw4MyDetailsDlg[open]")
+                page.locator("#fw4ProfFullName").fill("Jordan Taylor")
+                page.locator("#fw4ProfAddress").fill("42 Wattletree Rd, Malvern VIC 3144")
+                page.locator("#fw4ProfPhone").fill("0412 345 678")
+                page.locator("#fw4ProfEmail").fill("jordan@example.com.au")
+                tap("#fw4ProfSaveBtn")
+                assert page.evaluate("JSON.parse(localStorage.getItem('wattle_profile')||'{}').fullName==='Jordan Taylor'")
+                # Tap AI prompt template -> routes to Spaces prompt box with {{FULL_NAME}} auto-filled
+                tap('[data-template-id="ai-01"]')
+                page.wait_for_selector("#fw4PendingPromptInput")
+                pval = page.locator("#fw4PendingPromptInput").input_value()
+                assert "Jordan Taylor" in pval and "{{" not in pval, f"AI prompt tokens not filled: {pval}"
+                # Return to Create tab and filter Medical & NDIS (20 items)
+                tap('#fw4BottomNav [data-tab="create"]')
+                page.locator('#fw4CreateChips [data-create-cat="Medical & NDIS"]').scroll_into_view_if_needed()
+                tap('#fw4CreateChips [data-create-cat="Medical & NDIS"]')
                 n = page.locator("#fw4TemplateGrid .fw4-tpl-card").count()
-                assert n == 3, f"Expected 3 Medical/NDIS templates, got {n}"
-            check("Create tab Medical/NDIS filter narrows templates accurately", t20)
+                assert n == 20, f"Expected 20 Medical & NDIS templates, got {n}"
+            check("Instant search, My Details (wattle_profile), and AI prompt -> Spaces routing work", t20)
             # 21
             def t21():
-                tap('[data-template-id="tpl-ndis-support"]')
+                tap('[data-template-id="med-01"]')
                 page.wait_for_selector("body.fw4-doc-mode.fw4-doc-rich")
-                page.wait_for_selector("#view .richdoc")
-                assert "NDIS Plan Review Support Letter" in page.locator("#view .richdoc").inner_text()
-            check("Tapping template opens editable document immediately", t21)
+                page.wait_for_selector("#view .richdoc.wattle-a4")
+                txt = page.locator("#view .richdoc").inner_text()
+                assert "NDIS Plan Reassessment Summary" in txt
+                assert "Jordan Taylor" in txt and "42 Wattletree Rd, Malvern VIC 3144" in txt
+                assert "0412 345 678" in txt and "jordan@example.com.au" in txt
+                has_a4_css = page.evaluate("document.getElementById('fw4A4PrintCss')?.textContent.includes('A4')===true")
+                assert has_a4_css, "A4 printCss not applied to editor"
+            check("Document template auto-fills My Details + DATE_AU into A4 editor with printCss", t21)
             # 22
             def t22():
                 bg = page.evaluate("getComputedStyle(document.querySelector('#view .richdoc')).backgroundColor")
@@ -803,13 +867,15 @@ def run_smoke_tests() -> int:
             check("Spaces tab hides FAB and displays + Add files + selectable cards", t39)
             # 40
             def t40():
+                page.evaluate("window.fw4.state.spaceSelected.clear(); window.fw4.setActiveTab('spaces');")
                 cards = page.locator("#fw4SpaceGrid .fw4-space-card")
                 cards.nth(0).tap()
                 cards.nth(1).tap()
                 assert "2 files" in page.locator("#fw4CreateSpaceBtn").inner_text()
                 tap("#fw4CreateSpaceBtn")
                 page.wait_for_selector("#fw4SpaceWorkspace:not([hidden])")
-            check("Spaces tab selects multiple files and opens Create Space workspace", t40)
+                assert "Jordan Taylor" in page.locator("#fw4SpaceAskInput").input_value()
+            check("Spaces tab selects multiple files, opens Space & pre-fills AI prompt", t40)
             # 41
             def t41():
                 tap("#fw4SpaceSummBtn")
