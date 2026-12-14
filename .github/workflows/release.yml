@@ -1,0 +1,274 @@
+name: Wattle Suite release
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Release tag to verify checksums against
+        required: false
+        default: wattle-1.1.0
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build-and-verify:
+    name: Smoke tests, rebuild standalone apps and verify checksums
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out Wattle Suite hub
+        uses: actions/checkout@v4
+
+      - name: Check out WattleWrite (public)
+        uses: actions/checkout@v4
+        with:
+          repository: ebenappel/wattlewrite
+          path: repos/wattlewrite
+
+      - name: Check out Iris and FileWorks (public)
+        uses: actions/checkout@v4
+        with:
+          repository: ebenappel/iris
+          path: repos/iris
+
+      - name: Check out CineVault (public)
+        uses: actions/checkout@v4
+        with:
+          repository: ebenappel/cinevault
+          path: repos/cinevault
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: repos/wattlewrite/platform/package-lock.json
+
+      - name: Run CineVault digest unit tests
+        run: node repos/cinevault/digest/digest.test.mjs
+
+      - name: Run suite smoke tests
+        run: |
+          node --check repos/iris/iris-bridge.js
+          node --check repos/iris/sw.js
+          node --check repos/iris/platform/device.js
+
+          node -e '
+          const fs = require("fs");
+          const path = require("path");
+          const vm = require("vm");
+          const assert = require("assert");
+
+          // 1. Wattle Suite static hub smoke tests (en-AU, zero JS, local assets present)
+          for (const rel of ["index.html", "install/index.html", "avatar/index.html"]) {
+            const html = fs.readFileSync(rel, "utf8");
+            assert(/<html[^>]+lang="en-AU"/i.test(html), rel + ": missing lang=en-AU");
+            assert(!/<script\b/i.test(html), rel + ": unexpected <script> tag in zero-JS hub");
+            const dir = path.dirname(rel);
+            for (const m of html.matchAll(/(?:href|src|srcset)="([^"]+)"/g)) {
+              const ref = m[1];
+              if (/^(https?:|mailto:|#)/i.test(ref)) continue;
+              const target = path.resolve(dir, ref.replace(/\/$/, "/index.html"));
+              assert(fs.existsSync(target), `${rel}: missing local asset ${ref} (${target})`);
+            }
+          }
+
+          // 2. Iris core script syntax check
+          const irisHtml = fs.readFileSync("repos/iris/index.html", "utf8");
+          const irisScript = irisHtml.match(/<script>\n(\x27use strict\x27;[\s\S]*?)\n<\/script>/);
+          assert(irisScript, "Iris core script block not found");
+          new vm.Script(irisScript[1], { filename: "iris-core.js" });
+
+          // 3. FileWorks logic mirror check
+          const fwHtml = fs.readFileSync("repos/iris/fileworks/index.html", "utf8");
+          const fwLogic = fs.readFileSync("repos/iris/fileworks/FileWorks-logic.txt", "utf8");
+          const fwVerHtml = (fwHtml.match(/const VERSION=\x27([^"\x27]+)\x27/) || [])[1];
+          const fwVerTxt = (fwLogic.match(/const VERSION=\x27([^"\x27]+)\x27/) || [])[1];
+          assert(fwVerHtml && fwVerHtml === fwVerTxt, `FileWorks version mismatch: HTML=${fwVerHtml} vs logic=${fwVerTxt}`);
+
+          // 4. CineVault version stamps and #cv-app-source check
+          const cvHtml = fs.readFileSync("repos/cinevault/index.html", "utf8");
+          const cvSw = fs.readFileSync("repos/cinevault/sw.js", "utf8");
+          const mMeta = cvHtml.match(/<meta name="cinevault-build" content="(v\d+)\|/);
+          const mBuild = cvHtml.match(/window\.CINEVAULT_BUILD=\{version:\x27(v\d+)\x27/);
+          const mTitle = cvHtml.match(/<title>[^<]*\((v\d+)\)[^<]*<\/title>/);
+          const mSw = cvHtml.match(/var V109SW=(".*?");\n/);
+          const mHelp = cvHtml.match(/<script id="v81-help-js">[\s\S]*?var VERSION=\x27(v\d+)\x27/);
+          assert(mMeta && mBuild && mTitle && mSw && mHelp, "CineVault: missing version stamp");
+          const v = mBuild[1];
+          assert.strictEqual(mMeta[1], v, "CineVault meta build mismatch");
+          assert.strictEqual(mTitle[1], v, "CineVault title version mismatch");
+          assert.strictEqual(mHelp[1], v, "CineVault #v81-help-js version mismatch");
+          assert.strictEqual(JSON.parse(mSw[1]), cvSw, "CineVault V109SW does not match sw.js");
+
+          console.log("All suite smoke tests passed.");
+          '
+
+      - name: Rebuild standalone HTML apps
+        run: |
+          npm --prefix repos/wattlewrite/platform ci --no-audit --no-fund
+          mkdir -p repos/wattlewrite/platform/site dist/standalone
+          cp repos/wattlewrite/wattle.svg repos/wattlewrite/platform/site/wattle.svg
+          cp repos/wattlewrite/icon.png repos/wattlewrite/platform/site/icon.png
+
+          node -e '
+          const fs = require("fs");
+          const dir = "repos/wattlewrite/platform";
+          const ed = fs.readFileSync(dir + "/editor.js", "utf8");
+          const feat = fs.readFileSync(dir + "/features.js", "utf8");
+          const apps = fs.readFileSync(dir + "/apps.js", "utf8");
+          if (!ed.includes("// EXTENSIONS")) throw new Error("Missing // EXTENSIONS splice marker in editor.js");
+          fs.writeFileSync(dir + "/_entry.js", ed.replace("// EXTENSIONS", feat + "\n" + apps));
+          '
+
+          repos/wattlewrite/platform/node_modules/.bin/esbuild repos/wattlewrite/platform/_entry.js \
+            --bundle --minify --format=iife \
+            --loader:.aff=text --loader:.dic=text \
+            --loader:.html=text --loader:.css=text \
+            --loader:.svg=text --loader:.webp=dataurl --loader:.png=dataurl \
+            --outfile=dist/wattle.bundle.js
+
+          node --check dist/wattle.bundle.js
+
+          node -e '
+          const fs = require("fs");
+          const bundle = fs.readFileSync("dist/wattle.bundle.js", "utf8").trim();
+          if (/<\/script/i.test(bundle)) throw new Error("Rebuilt bundle contains literal </script>");
+
+          function rebuild(srcPath, outPath, label) {
+            const html = fs.readFileSync(srcPath, "utf8");
+            const marker = "window.IrisWrite=";
+            const idx = html.lastIndexOf(marker);
+            if (idx < 0) throw new Error(label + ": WattleWrite bundle marker not found");
+            const start = html.lastIndexOf("<script>", idx);
+            const end = html.indexOf("</script>", idx);
+            if (start < 0 || end < 0) throw new Error(label + ": malformed <script> bounds");
+            const out = html.slice(0, start) + "<script>" + bundle + html.slice(end);
+            fs.writeFileSync(outPath, out);
+            console.log(`Rebuilt ${outPath} (${out.length} bytes)`);
+          }
+
+          rebuild("repos/wattlewrite/index.html", "dist/standalone/WattleWrite.html", "WattleWrite");
+          rebuild("repos/iris/index.html", "dist/standalone/Iris.html", "Iris");
+          rebuild("repos/iris/fileworks/index.html", "dist/standalone/FileWorks.html", "FileWorks");
+          rebuild("repos/cinevault/index.html", "dist/standalone/CineVault.html", "CineVault");
+          '
+
+          (cd dist/standalone && sha256sum WattleWrite.html Iris.html FileWorks.html CineVault.html > SHA256SUMS.txt)
+
+      - name: Verify SHA-256 checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || 'wattle-1.1.0' }}
+        run: |
+          (cd dist/standalone && sha256sum -c SHA256SUMS.txt)
+
+          # Verify local signing kit checksum matches WattleWrite
+          diff -u install/Wattle-Windows-Signing-1.0.1.zip.sha256 repos/wattlewrite/install/Wattle-Windows-Signing-1.0.1.zip.sha256
+
+          # Verify install/SHA256SUMS.txt format and compare against published GitHub Release digests
+          python3 - <<'PY'
+          import json, os, re, subprocess, sys
+
+          tag = os.environ["RELEASE_TAG"]
+          line_re = re.compile(r"^([0-9a-f]{64})  (\S+)$")
+
+          def parse_sums(path):
+              entries = {}
+              with open(path, encoding="utf-8") as f:
+                  for lineno, raw in enumerate(f, 1):
+                      line = raw.rstrip("\r\n")
+                      if not line:
+                          continue
+                      m = line_re.match(line)
+                      if not m:
+                          sys.exit(f"{path}:{lineno}: invalid sha256sum line: {line!r}")
+                      entries[m.group(2)] = m.group(1)
+              return entries
+
+          suite_sums = parse_sums("install/SHA256SUMS.txt")
+          if len(suite_sums) < 12:
+              sys.exit(f"Expected at least 12 entries in install/SHA256SUMS.txt, got {len(suite_sums)}")
+
+          # Verify every release asset digest published under the suite tag
+          published = {}
+          for repo in ("ebenappel/wattlewrite", "ebenappel/iris", "ebenappel/cinevault"):
+              out = subprocess.check_output(
+                  ["gh", "release", "view", tag, "-R", repo, "--json", "assets"],
+                  text=True,
+              )
+              for asset in json.loads(out).get("assets", []):
+                  digest = asset.get("digest") or ""
+                  if digest.startswith("sha256:"):
+                      published[asset["name"]] = digest[7:]
+
+          for name, expected in suite_sums.items():
+              actual = published.get(name)
+              if not actual:
+                  sys.exit(f"Missing published release digest for {name} (tag {tag})")
+              if actual != expected:
+                  sys.exit(f"SHA-256 mismatch for {name}: expected {expected}, published {actual}")
+              print(f"OK  {name}")
+
+          # Verify Windows signing kit checksum against its release digest
+          kit_sums = parse_sums("install/Wattle-Windows-Signing-1.0.1.zip.sha256")
+          kit_out = subprocess.check_output(
+              ["gh", "release", "view", "wattle-signing-1.0.1", "-R", "ebenappel/wattlewrite", "--json", "assets"],
+              text=True,
+          )
+          kit_pub = {a["name"]: (a.get("digest") or "")[7:] for a in json.loads(kit_out).get("assets", [])}
+          for name, expected in kit_sums.items():
+              if kit_pub.get(name) != expected:
+                  sys.exit(f"SHA-256 mismatch for {name}: expected {expected}, published {kit_pub.get(name)}")
+              print(f"OK  {name}")
+          PY
+
+      - name: Upload build artefacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: wattle-suite-artefacts
+          path: |
+            dist/standalone/
+            install/SHA256SUMS.txt
+            install/Wattle-Windows-Signing-1.0.1.zip.sha256
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Stage static site for GitHub Pages
+        run: |
+          rm -rf _site
+          mkdir -p _site
+          cp index.html Wattle-Suite.png wattle.svg icon.png _site/
+          cp -r install avatar _site/
+          touch _site/.nojekyll
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload GitHub Pages artefact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy-pages:
+    name: Publish to GitHub Pages
+    needs: build-and-verify
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
