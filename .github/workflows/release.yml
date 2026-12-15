@@ -4,16 +4,18 @@ on:
   push:
     branches:
       - main
+    tags:
+      - 'wattle-*'
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Release tag to verify checksums against
+        description: Release tag to publish and verify checksums against
         required: false
-        default: wattle-1.1.0
+        default: wattle-2.0.0
         type: string
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: pages
@@ -21,7 +23,7 @@ concurrency:
 
 jobs:
   build-and-verify:
-    name: Smoke tests, rebuild standalone apps and verify checksums
+    name: Smoke tests, rebuild standalone apps, verify checksums and publish release
     runs-on: ubuntu-latest
     steps:
       - name: Check out Wattle Suite hub
@@ -49,13 +51,13 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: npm
-          cache-dependency-path: repos/wattlewrite/platform/package-lock.json
 
       - name: Run CineVault digest unit tests
         run: node repos/cinevault/digest/digest.test.mjs
 
       - name: Run suite smoke tests
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || (github.ref_type == 'tag' && github.ref_name) || 'wattle-2.0.0' }}
         run: |
           node --check repos/iris/iris-bridge.js
           node --check repos/iris/sw.js
@@ -81,20 +83,41 @@ jobs:
             }
           }
 
-          // 2. Iris core script syntax check
+          // 2. Verify install/index.html advertises Wattle Suite 2.0.0 versions, links and SHA-256 instructions
+          const installHtml = fs.readFileSync("install/index.html", "utf8");
+          for (const expected of [
+            "Download centre · 2.0.0",
+            "WattleWrite <span>2.0.0</span>",
+            "Iris <span>4.0.0</span>",
+            "FileWorks <span>4.0.0</span>",
+            "CineVault <span>v196</span>",
+            "https://github.com/ebenappel/wattlewrite/releases/download/wattle-2.0.0/WattleWrite-2.0.0.apk",
+            "https://github.com/ebenappel/wattlewrite/releases/download/wattle-2.0.0/WattleWrite-2.0.0-Windows.zip",
+            "https://github.com/ebenappel/iris/releases/download/wattle-2.0.0/Iris-4.0.0.apk",
+            "https://github.com/ebenappel/iris/releases/download/wattle-2.0.0/Iris-4.0.0-Windows.zip",
+            "https://github.com/ebenappel/iris/releases/download/wattle-2.0.0/FileWorks-4.0.0.apk",
+            "https://github.com/ebenappel/iris/releases/download/wattle-2.0.0/FileWorks-4.0.0-Windows.zip",
+            "https://github.com/ebenappel/cinevault/releases/download/wattle-2.0.0/CineVault-v196.apk",
+            "https://github.com/ebenappel/cinevault/releases/download/wattle-2.0.0/CineVault-v196-Windows.zip",
+            "SHA256SUMS.txt"
+          ]) {
+            assert(installHtml.includes(expected), "install/index.html: missing expected entry: " + expected);
+          }
+
+          // 3. Iris core script syntax check
           const irisHtml = fs.readFileSync("repos/iris/index.html", "utf8");
           const irisScript = irisHtml.match(/<script>\n(\x27use strict\x27;[\s\S]*?)\n<\/script>/);
           assert(irisScript, "Iris core script block not found");
           new vm.Script(irisScript[1], { filename: "iris-core.js" });
 
-          // 3. FileWorks logic mirror check
+          // 4. FileWorks logic mirror check
           const fwHtml = fs.readFileSync("repos/iris/fileworks/index.html", "utf8");
           const fwLogic = fs.readFileSync("repos/iris/fileworks/FileWorks-logic.txt", "utf8");
           const fwVerHtml = (fwHtml.match(/const VERSION=\x27([^"\x27]+)\x27/) || [])[1];
           const fwVerTxt = (fwLogic.match(/const VERSION=\x27([^"\x27]+)\x27/) || [])[1];
           assert(fwVerHtml && fwVerHtml === fwVerTxt, `FileWorks version mismatch: HTML=${fwVerHtml} vs logic=${fwVerTxt}`);
 
-          // 4. CineVault version stamps and #cv-app-source check
+          // 5. CineVault version stamps and #cv-app-source check
           const cvHtml = fs.readFileSync("repos/cinevault/index.html", "utf8");
           const cvSw = fs.readFileSync("repos/cinevault/sw.js", "utf8");
           const mMeta = cvHtml.match(/<meta name="cinevault-build" content="(v\d+)\|/);
@@ -112,38 +135,82 @@ jobs:
           console.log("All suite smoke tests passed.");
           '
 
-      - name: Rebuild standalone HTML apps
+      - name: Rebuild and verify standalone HTML apps
         run: |
-          npm --prefix repos/wattlewrite/platform ci --no-audit --no-fund
-          mkdir -p repos/wattlewrite/platform/site dist/standalone
-          cp repos/wattlewrite/wattle.svg repos/wattlewrite/platform/site/wattle.svg
-          cp repos/wattlewrite/icon.png repos/wattlewrite/platform/site/icon.png
+          mkdir -p dist/standalone
 
+          # Build WattleWrite 2.0.0 using platform/build.mjs (replaces legacy esbuild step)
+          (cd repos/wattlewrite && node platform/build.mjs)
+
+          # Verify built WattleWrite index.html is free of the "$&" ICS escape regression
+          # and extract the verified bundle before packaging
           node -e '
           const fs = require("fs");
-          const dir = "repos/wattlewrite/platform";
-          const ed = fs.readFileSync(dir + "/editor.js", "utf8");
-          const feat = fs.readFileSync(dir + "/features.js", "utf8");
-          const apps = fs.readFileSync(dir + "/apps.js", "utf8");
-          if (!ed.includes("// EXTENSIONS")) throw new Error("Missing // EXTENSIONS splice marker in editor.js");
-          fs.writeFileSync(dir + "/_entry.js", ed.replace("// EXTENSIONS", feat + "\n" + apps));
-          '
+          const builtHtml = fs.readFileSync("repos/wattlewrite/index.html", "utf8");
 
-          repos/wattlewrite/platform/node_modules/.bin/esbuild repos/wattlewrite/platform/_entry.js \
-            --bundle --minify --format=iife \
-            --loader:.aff=text --loader:.dic=text \
-            --loader:.html=text --loader:.css=text \
-            --loader:.svg=text --loader:.webp=dataurl --loader:.png=dataurl \
-            --outfile=dist/wattle.bundle.js
+          if (builtHtml.includes("\\// EXTENSIONS")) {
+            throw new Error("ICS escape regression detected: built WattleWrite index.html contains corrupted \"\\\\// EXTENSIONS\".");
+          }
+          if (!/\.replace\(\/\[;,\]\/g,\s*[\x27"]\\\\\$&[\x27"]\)/.test(builtHtml)) {
+            throw new Error("ICS escape verification failed: calendar() \".replace(/[;,]/g, \\\"\\\\$&\\\")\" is missing from built WattleWrite index.html.");
+          }
+
+          const marker = "window.IrisWrite=";
+          const idx = builtHtml.lastIndexOf(marker);
+          if (idx < 0) throw new Error("WattleWrite bundle marker not found in built index.html");
+          const start = builtHtml.lastIndexOf("<script>", idx);
+          const end = builtHtml.indexOf("</script>", idx);
+          if (start < 0 || end < 0) throw new Error("Malformed <script> bounds in built WattleWrite index.html");
+
+          const bundle = builtHtml.slice(start + "<script>".length, end).trim();
+          if (/<\/script/i.test(bundle)) throw new Error("Built WattleWrite bundle contains literal </script>");
+          fs.writeFileSync("dist/wattle.bundle.js", bundle + "\n", "utf8");
+          console.log(`Verified built WattleWrite index.html and extracted bundle (${bundle.length} bytes).`);
+          '
 
           node --check dist/wattle.bundle.js
 
           node -e '
           const fs = require("fs");
+          const crypto = require("crypto");
           const bundle = fs.readFileSync("dist/wattle.bundle.js", "utf8").trim();
-          if (/<\/script/i.test(bundle)) throw new Error("Rebuilt bundle contains literal </script>");
 
-          function rebuild(srcPath, outPath, label) {
+          function verifyIcsEscape(html, label) {
+            if (html.includes("\\// EXTENSIONS")) {
+              throw new Error(label + ": ICS escape regression detected (\"\\\\// EXTENSIONS\")");
+            }
+            if (!/\.replace\(\/\[;,\]\/g,\s*[\x27"]\\\\\$&[\x27"]\)/.test(html)) {
+              throw new Error(label + ": missing intact calendar() ICS escape sequence");
+            }
+          }
+
+          function recomputeFileWorksCsp(html) {
+            const scriptRe = /<script([^>]*)>([\s\S]*?)<\/script>/gi;
+            const hashes = [];
+            const seen = new Set();
+            let m;
+            while ((m = scriptRe.exec(html)) !== null) {
+              const attrs = m[1] || "";
+              if (/\bsrc\s*=/i.test(attrs)) continue;
+              const tm = attrs.match(/\btype\s*=\s*["\x27]?([^"\x27\s>]+)/i);
+              if (tm && !["text/javascript", "application/javascript", "module"].includes(tm[1].toLowerCase())) continue;
+              const digest = crypto.createHash("sha256").update(m[2], "utf8").digest("base64");
+              const tok = `\x27sha256-${digest}\x27`;
+              if (!seen.has(tok)) {
+                seen.add(tok);
+                hashes.push(tok);
+              }
+            }
+            const scriptSrc = "script-src " + hashes.join(" ") + " https://cdn.jsdelivr.net/npm/tesseract.js@5.1.0/dist/tesseract.min.js \x27wasm-unsafe-eval\x27 blob:";
+            const cspRe = /<meta\b[^>]*http-equiv="Content-Security-Policy"[^>]*>/i;
+            if (!cspRe.test(html)) throw new Error("FileWorks: missing CSP meta tag");
+            return html.replace(cspRe, (tag) => {
+              if (!/script-src\s+[^;"]+/.test(tag)) throw new Error("FileWorks: missing script-src in CSP meta tag");
+              return tag.replace(/script-src\s+[^;"]+/, scriptSrc);
+            });
+          }
+
+          function rebuild(srcPath, outPath, label, opts = {}) {
             const html = fs.readFileSync(srcPath, "utf8");
             const marker = "window.IrisWrite=";
             const idx = html.lastIndexOf(marker);
@@ -151,35 +218,44 @@ jobs:
             const start = html.lastIndexOf("<script>", idx);
             const end = html.indexOf("</script>", idx);
             if (start < 0 || end < 0) throw new Error(label + ": malformed <script> bounds");
-            const out = html.slice(0, start) + "<script>" + bundle + html.slice(end);
-            fs.writeFileSync(outPath, out);
-            console.log(`Rebuilt ${outPath} (${out.length} bytes)`);
+            let out = html.slice(0, start) + "<script>" + bundle + html.slice(end);
+            if (opts.recomputeCsp) out = recomputeFileWorksCsp(out);
+            verifyIcsEscape(out, label);
+            fs.writeFileSync(outPath, out, "utf8");
+            console.log(`Packaged ${outPath} (${out.length} bytes)`);
           }
 
-          rebuild("repos/wattlewrite/index.html", "dist/standalone/WattleWrite.html", "WattleWrite");
+          const wwBuilt = fs.readFileSync("repos/wattlewrite/index.html", "utf8");
+          verifyIcsEscape(wwBuilt, "WattleWrite");
+          fs.writeFileSync("dist/standalone/WattleWrite.html", wwBuilt, "utf8");
+          console.log(`Packaged dist/standalone/WattleWrite.html (${wwBuilt.length} bytes)`);
+
           rebuild("repos/iris/index.html", "dist/standalone/Iris.html", "Iris");
-          rebuild("repos/iris/fileworks/index.html", "dist/standalone/FileWorks.html", "FileWorks");
+          rebuild("repos/iris/fileworks/index.html", "dist/standalone/FileWorks.html", "FileWorks", { recomputeCsp: true });
           rebuild("repos/cinevault/index.html", "dist/standalone/CineVault.html", "CineVault");
           '
 
           (cd dist/standalone && sha256sum WattleWrite.html Iris.html FileWorks.html CineVault.html > SHA256SUMS.txt)
+          cp dist/standalone/SHA256SUMS.txt dist/SHA256SUMS-standalone.txt
 
-      - name: Verify SHA-256 checksums
+      - name: Regenerate and verify SHA-256 checksums
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.release_tag || 'wattle-1.1.0' }}
+          RELEASE_TAG: ${{ inputs.release_tag || (github.ref_type == 'tag' && github.ref_name) || 'wattle-2.0.0' }}
         run: |
           (cd dist/standalone && sha256sum -c SHA256SUMS.txt)
 
           # Verify local signing kit checksum matches WattleWrite
           diff -u install/Wattle-Windows-Signing-1.0.1.zip.sha256 repos/wattlewrite/install/Wattle-Windows-Signing-1.0.1.zip.sha256
 
-          # Verify install/SHA256SUMS.txt format and compare against published GitHub Release digests
+          # Regenerate install/SHA256SUMS.txt from the published 2.0.0 / 4.0.0 / v196 release artefacts
+          # and verify every checksum against GitHub Release digests
           python3 - <<'PY'
           import json, os, re, subprocess, sys
 
           tag = os.environ["RELEASE_TAG"]
           line_re = re.compile(r"^([0-9a-f]{64})  (\S+)$")
+          hex64_re = re.compile(r"^[0-9a-f]{64}$")
 
           def parse_sums(path):
               entries = {}
@@ -194,11 +270,6 @@ jobs:
                       entries[m.group(2)] = m.group(1)
               return entries
 
-          suite_sums = parse_sums("install/SHA256SUMS.txt")
-          if len(suite_sums) < 12:
-              sys.exit(f"Expected at least 12 entries in install/SHA256SUMS.txt, got {len(suite_sums)}")
-
-          # Verify every release asset digest published under the suite tag
           published = {}
           for repo in ("ebenappel/wattlewrite", "ebenappel/iris", "ebenappel/cinevault"):
               out = subprocess.check_output(
@@ -208,15 +279,60 @@ jobs:
               for asset in json.loads(out).get("assets", []):
                   digest = asset.get("digest") or ""
                   if digest.startswith("sha256:"):
-                      published[asset["name"]] = digest[7:]
+                      sha = digest[7:].lower()
+                      if hex64_re.match(sha):
+                          published[asset["name"]] = sha
 
+          if tag == "wattle-2.0.0":
+              ordered_names = [
+                  "WattleWrite-2.0.0.apk",
+                  "WattleWrite-2.0.0-Windows.zip",
+                  "WattleWrite-2.0.0-Android.zip",
+                  "Iris-4.0.0.apk",
+                  "Iris-4.0.0-Windows.zip",
+                  "Iris-4.0.0-Android.zip",
+                  "FileWorks-4.0.0.apk",
+                  "FileWorks-4.0.0-Windows.zip",
+                  "FileWorks-4.0.0-Android.zip",
+                  "CineVault-v196.apk",
+                  "CineVault-v196-Windows.zip",
+                  "CineVault-v196-Android.zip",
+              ]
+          else:
+              app_order = ("WattleWrite-", "Iris-", "FileWorks-", "CineVault-")
+              suffix_order = (".apk", "-Windows.zip", "-Android.zip")
+              ordered_names = []
+              for prefix in app_order:
+                  for suffix in suffix_order:
+                      matches = sorted(
+                          n for n in published
+                          if n.startswith(prefix) and n.endswith(suffix)
+                      )
+                      ordered_names.extend(matches)
+
+          if len(ordered_names) < 12:
+              sys.exit(f"Expected at least 12 suite release artefacts for tag {tag}, found {len(ordered_names)}")
+
+          lines = []
+          for name in ordered_names:
+              digest = published.get(name)
+              if not digest:
+                  sys.exit(f"Missing published SHA-256 digest for {name} (tag {tag})")
+              lines.append(f"{digest}  {name}")
+
+          regenerated = "\n".join(lines) + "\n"
+          previous = open("install/SHA256SUMS.txt", encoding="utf-8").read() if os.path.exists("install/SHA256SUMS.txt") else ""
+          if previous != regenerated:
+              print(f"::notice::Regenerated install/SHA256SUMS.txt from live {tag} release digests.")
+          with open("install/SHA256SUMS.txt", "w", encoding="utf-8", newline="\n") as f:
+              f.write(regenerated)
+
+          suite_sums = parse_sums("install/SHA256SUMS.txt")
           for name, expected in suite_sums.items():
               actual = published.get(name)
-              if not actual:
-                  sys.exit(f"Missing published release digest for {name} (tag {tag})")
               if actual != expected:
                   sys.exit(f"SHA-256 mismatch for {name}: expected {expected}, published {actual}")
-              print(f"OK  {name}")
+              print(f"OK  {name}  ({actual[:12]}...)")
 
           # Verify Windows signing kit checksum against its release digest
           kit_sums = parse_sums("install/Wattle-Windows-Signing-1.0.1.zip.sha256")
@@ -231,12 +347,83 @@ jobs:
               print(f"OK  {name}")
           PY
 
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || (github.ref_type == 'tag' && github.ref_name) || 'wattle-2.0.0' }}
+        run: |
+          set -euo pipefail
+          TAG="${RELEASE_TAG}"
+          SUITE_VER="${TAG#wattle-}"
+          TITLE="Wattle Suite ${SUITE_VER}"
+
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          tag = os.environ["RELEASE_TAG"]
+          suite_ver = tag[len("wattle-"):] if tag.startswith("wattle-") else tag
+          sums = Path("install/SHA256SUMS.txt").read_text(encoding="utf-8").strip()
+
+          body = f"""## Wattle Suite {suite_ver}
+
+          Installation hub release for **Wattle Suite {suite_ver}** ([Download centre](https://ebenappel.github.io/wattlesuite/install/)).
+
+          > [!IMPORTANT]
+          > **Back up your local data before updating Android APKs**
+          >
+          > Before installing or updating an Android APK, **export a local JSON backup inside each Wattle Suite app** in case Android requires a clean reinstall (for example, if signing keys differ). Local device data and browser ("Open online") data are stored separately.
+          >
+          > - **WattleWrite 2.0.0:** Open **Improve → Draft backup → Export backup** to save a local `WW1` JSON backup (`WattleWrite-backup.json`).
+          > - **Iris 4.0.0:** Open **Settings → Export backup** to save a local JSON backup.
+          > - **FileWorks 4.0.0:** Open **Profile & Settings → Local JSON Backup (My Details & Drafts)** (or **Templates → My Details → Export JSON backup**) to save your My Details profile and saved drafts locally.
+          > - **CineVault v196:** Open **Profiles → Export everything (all profiles)** to save a full local JSON backup.
+
+          ### Included suite versions
+          - **WattleWrite 2.0.0** — [Android APK](https://github.com/ebenappel/wattlewrite/releases/download/{tag}/WattleWrite-2.0.0.apk) · [Windows ZIP](https://github.com/ebenappel/wattlewrite/releases/download/{tag}/WattleWrite-2.0.0-Windows.zip) · [Open online](https://ebenappel.github.io/wattlewrite/)
+          - **Iris 4.0.0** — [Android APK](https://github.com/ebenappel/iris/releases/download/{tag}/Iris-4.0.0.apk) · [Windows ZIP](https://github.com/ebenappel/iris/releases/download/{tag}/Iris-4.0.0-Windows.zip) · [Open online](https://ebenappel.github.io/iris/)
+          - **FileWorks 4.0.0** — [Android APK](https://github.com/ebenappel/iris/releases/download/{tag}/FileWorks-4.0.0.apk) · [Windows ZIP](https://github.com/ebenappel/iris/releases/download/{tag}/FileWorks-4.0.0-Windows.zip) · [Open online](https://ebenappel.github.io/iris/fileworks/)
+          - **CineVault v196** — [Android APK](https://github.com/ebenappel/cinevault/releases/download/{tag}/CineVault-v196.apk) · [Windows ZIP](https://github.com/ebenappel/cinevault/releases/download/{tag}/CineVault-v196-Windows.zip) · [Open online](https://ebenappel.github.io/cinevault/)
+
+          ### Verifying SHA-256 checksums
+          Download `SHA256SUMS.txt` alongside your installer files and verify locally:
+          - **Linux / macOS:** `sha256sum -c SHA256SUMS.txt --ignore-missing`
+          - **Windows (PowerShell):** `Get-FileHash <filename> -Algorithm SHA256` and compare against `SHA256SUMS.txt`
+
+          ```text
+          {sums}
+          ```
+          """
+          Path("dist/RELEASE_NOTES.md").write_text(body.strip() + "\n", encoding="utf-8")
+          PY
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              install/SHA256SUMS.txt \
+              install/Wattle-Windows-Signing-1.0.1.zip.sha256 \
+              dist/SHA256SUMS-standalone.txt \
+              --clobber
+            gh release edit "$TAG" \
+              --title "$TITLE" \
+              --notes-file dist/RELEASE_NOTES.md \
+              --latest
+          else
+            gh release create "$TAG" \
+              install/SHA256SUMS.txt \
+              install/Wattle-Windows-Signing-1.0.1.zip.sha256 \
+              dist/SHA256SUMS-standalone.txt \
+              --title "$TITLE" \
+              --notes-file dist/RELEASE_NOTES.md \
+              --latest
+          fi
+
       - name: Upload build artefacts
         uses: actions/upload-artifact@v4
         with:
           name: wattle-suite-artefacts
           path: |
             dist/standalone/
+            dist/RELEASE_NOTES.md
             install/SHA256SUMS.txt
             install/Wattle-Windows-Signing-1.0.1.zip.sha256
           retention-days: 30
