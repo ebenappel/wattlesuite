@@ -90,14 +90,14 @@ jobs:
             "WattleWrite <span>2.0.0</span>",
             "Iris <span>4.0.0</span>",
             "FileWorks <span>4.0.0</span>",
-            "CineVault <span>v196</span>",
+            "CineVault <span>v198</span>",
             "https://github.com/ebenappel/wattlewrite/releases/download/wattle-2.0.0/WattleWrite-2.0.0.apk",
             "https://github.com/ebenappel/wattlewrite/releases/download/wattle-2.0.0/WattleWrite-2.0.0-Windows.zip",
             "https://github.com/ebenappel/iris/releases/download/wattle-2.0.0/Iris-4.0.0.apk",
             "https://github.com/ebenappel/iris/releases/download/wattle-2.0.0/Iris-4.0.0-Windows.zip",
             "https://github.com/ebenappel/iris/releases/download/wattle-2.0.0/FileWorks-4.0.0.apk",
             "https://github.com/ebenappel/iris/releases/download/wattle-2.0.0/FileWorks-4.0.0-Windows.zip",
-            "https://github.com/ebenappel/cinevault/releases/download/wattle-2.0.0/CineVault-v196.apk",
+            "https://github.com/ebenappel/cinevault/releases/download/wattle-2.0.0/CineVault-v198.apk",
             "https://github.com/ebenappel/cinevault/releases/download/wattle-2.0.0/CineVault-v196-Windows.zip",
             "SHA256SUMS.txt"
           ]) {
@@ -248,7 +248,7 @@ jobs:
           # Verify local signing kit checksum matches WattleWrite
           diff -u install/Wattle-Windows-Signing-1.0.1.zip.sha256 repos/wattlewrite/install/Wattle-Windows-Signing-1.0.1.zip.sha256
 
-          # Regenerate install/SHA256SUMS.txt from the published 2.0.0 / 4.0.0 / v196 release artefacts
+          # Regenerate install/SHA256SUMS.txt from the published 2.0.0 / 4.0.0 / v198 (Windows v196) release artefacts
           # and verify every checksum against GitHub Release digests
           python3 - <<'PY'
           import json, os, re, subprocess, sys
@@ -294,9 +294,9 @@ jobs:
                   "FileWorks-4.0.0.apk",
                   "FileWorks-4.0.0-Windows.zip",
                   "FileWorks-4.0.0-Android.zip",
-                  "CineVault-v196.apk",
+                  "CineVault-v198.apk",
                   "CineVault-v196-Windows.zip",
-                  "CineVault-v196-Android.zip",
+                  "CineVault-v198-Android.zip",
               ]
           else:
               app_order = ("WattleWrite-", "Iris-", "FileWorks-", "CineVault-")
@@ -377,13 +377,13 @@ jobs:
           > - **WattleWrite 2.0.0:** Open **Improve → Draft backup → Export backup** to save a local `WW1` JSON backup (`WattleWrite-backup.json`).
           > - **Iris 4.0.0:** Open **Settings → Export backup** to save a local JSON backup.
           > - **FileWorks 4.0.0:** Open **Profile & Settings → Local JSON Backup (My Details & Drafts)** (or **Templates → My Details → Export JSON backup**) to save your My Details profile and saved drafts locally.
-          > - **CineVault v196:** Open **Profiles → Export everything (all profiles)** to save a full local JSON backup.
+          > - **CineVault v198:** Open **Profiles → Export everything (all profiles)** to save a full local JSON backup.
 
           ### Included suite versions
           - **WattleWrite 2.0.0** — [Android APK](https://github.com/ebenappel/wattlewrite/releases/download/{tag}/WattleWrite-2.0.0.apk) · [Windows ZIP](https://github.com/ebenappel/wattlewrite/releases/download/{tag}/WattleWrite-2.0.0-Windows.zip) · [Open online](https://ebenappel.github.io/wattlewrite/)
           - **Iris 4.0.0** — [Android APK](https://github.com/ebenappel/iris/releases/download/{tag}/Iris-4.0.0.apk) · [Windows ZIP](https://github.com/ebenappel/iris/releases/download/{tag}/Iris-4.0.0-Windows.zip) · [Open online](https://ebenappel.github.io/iris/)
           - **FileWorks 4.0.0** — [Android APK](https://github.com/ebenappel/iris/releases/download/{tag}/FileWorks-4.0.0.apk) · [Windows ZIP](https://github.com/ebenappel/iris/releases/download/{tag}/FileWorks-4.0.0-Windows.zip) · [Open online](https://ebenappel.github.io/iris/fileworks/)
-          - **CineVault v196** — [Android APK](https://github.com/ebenappel/cinevault/releases/download/{tag}/CineVault-v196.apk) · [Windows ZIP](https://github.com/ebenappel/cinevault/releases/download/{tag}/CineVault-v196-Windows.zip) · [Open online](https://ebenappel.github.io/cinevault/)
+          - **CineVault v198** — [Android APK](https://github.com/ebenappel/cinevault/releases/download/{tag}/CineVault-v198.apk) · [Windows ZIP (v196)](https://github.com/ebenappel/cinevault/releases/download/{tag}/CineVault-v196-Windows.zip) · [Open online](https://ebenappel.github.io/cinevault/)
 
           ### Verifying SHA-256 checksums
           Download `SHA256SUMS.txt` alongside your installer files and verify locally:
